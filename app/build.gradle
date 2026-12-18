@@ -1,0 +1,39 @@
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.plugin.compose'
+
+android {
+    namespace = 'ru.lumen.curtain'
+    compileSdk = 37
+    defaultConfig {
+        applicationId = 'ru.lumen.curtain'
+        minSdk = 26
+        targetSdk = 37
+        versionCode = 3
+        versionName = '0.3.0'
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+    // The test build can package AndroidX's prebuilt library without a local NDK.
+    packaging {
+        jniLibs.keepDebugSymbols += ['**/libandroidx.graphics.path.so']
+    }
+}
+
+dependencies {
+    implementation platform('androidx.compose:compose-bom:2026.01.01')
+    implementation 'androidx.activity:activity-compose:1.13.0'
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-core:1.7.8'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.10.0'
+    implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.10.0'
+    implementation 'androidx.exifinterface:exifinterface:1.4.1'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
+    testImplementation 'junit:junit:4.13.2'
+}

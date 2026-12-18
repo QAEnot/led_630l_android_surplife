@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "name": "JM-P-1164 — профиль для проверки",
+  "physicalWidth": 30, "physicalHeight": 23,
+  "protocolPixelCount": null,
+  "protocolWidth": null, "protocolHeight": null,
+  "controllerIndexByPhysicalPixel": null,
+  "mappingStatus": "UNVERIFIED",
+  "verifiedCount": 0, "hardwareVerified": false
+}

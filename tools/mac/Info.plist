@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>CurtainProbe</string>
+<key>CFBundleIdentifier</key><string>ru.lumen.curtain.macprobe</string>
+<key>CFBundleName</key><string>CurtainProbe</string>
+<key>CFBundleDisplayName</key><string>CurtainProbe</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSUIElement</key><true/>
+<key>NSBluetoothAlwaysUsageDescription</key><string>Найти вашу штору JM-P-1164 и прочитать её состояние без изменения света.</string>
+<key>NSBluetoothPeripheralUsageDescription</key><string>Проверить состояние шторы JM-P-1164.</string>
+</dict></plist>
