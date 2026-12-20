@@ -1,7 +1,6 @@
 package ru.lumen.curtain
 
 import android.graphics.*
-import androidx.core.graphics.createBitmap
 import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayInputStream
 import java.io.InputStream
@@ -18,9 +17,9 @@ fun InputStream.bounded(max: Int): ByteArray = use { stream ->
     out.toByteArray()
 }
 
-fun loadMedia(data: ByteArray, options: ImportOptions): List<Frame> {
+fun loadMedia(data: ByteArray, options: ImportOptions,cols:Int=W,lines:Int=H): List<Frame> {
     if (data.size >= 6 && data.decodeToString(0,3) == "GIF") {
-        return buildList { Gif(data).decode { canvas,w,h,ms -> add(Frame(raster(canvas,w,h,options),ms)) } }
+        return buildList { Gif(data).decode { canvas,w,h,ms -> add(Frame(raster(canvas,w,h,options,cols,lines),ms,cols)) } }
     }
     val opts = BitmapFactory.Options().apply { inJustDecodeBounds=true }
     BitmapFactory.decodeByteArray(data,0,data.size,opts)
@@ -42,30 +41,5 @@ fun loadMedia(data: ByteArray, options: ImportOptions): List<Frame> {
     val pixels = IntArray(w*h)
     upright.getPixels(pixels,0,w,0,0,w,h)
     upright.recycle()
-    return listOf(Frame(raster(pixels,w,h,options)))
-}
-
-fun textFrames(text: String, rgb: Int, scroll: Boolean): List<Frame> {
-    require(text.isNotBlank()) { "Введите текст" }
-    val paint = Paint().apply {
-        typeface = Typeface.DEFAULT_BOLD
-        textSize = 17f
-        color = rgb or Color.BLACK
-    }
-    if (!scroll) paint.textSize *= minOf(1f,(W-2)/paint.measureText(text))
-    require(paint.textSize >= 6f) { "Для длинного текста включите прокрутку" }
-    val width = kotlin.math.ceil(paint.measureText(text)).toInt()
-    val count = if (scroll) (width+W).coerceIn(2,MAX_FRAMES) else 1
-    val bitmap = createBitmap(W,H)
-    val canvas = Canvas(bitmap)
-    val result = List(count) { i ->
-        canvas.drawColor(Color.BLACK)
-        val x = if (scroll) W-1f-i*(width+W-2f)/(count-1) else (W-width)/2f
-        canvas.drawText(text,x,(H-paint.ascent()-paint.descent())/2,paint)
-        val array = IntArray(N)
-        bitmap.getPixels(array,0,W,0,0,W,H)
-        Frame(IntArray(N) { array[it] and 0xffffff },110)
-    }
-    bitmap.recycle()
-    return result
+    return listOf(Frame(raster(pixels,w,h,options,cols,lines),w=cols))
 }

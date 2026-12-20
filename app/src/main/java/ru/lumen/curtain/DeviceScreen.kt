@@ -9,16 +9,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -32,29 +28,19 @@ private val effects = listOf("Смена цвета","Радуга по диаг
     var denied by rememberSaveable { mutableStateOf(false) }
     val permissions = if (Build.VERSION.SDK_INT>=31) arrayOf(BLUETOOTH_SCAN,BLUETOOTH_CONNECT)
         else arrayOf(ACCESS_FINE_LOCATION)
+    val remembered = link.remembered
+    var returning by rememberSaveable { mutableStateOf(false) }
     val grant = rememberLauncherForActivityResult(RequestMultiplePermissions()) {
         denied = permissions.any { key -> it[key] != true }
-        if (!denied) vm.ble.scan()
+        if (!denied) {
+            val target = link.selected ?: remembered
+            if (returning && target!=null) vm.ble.connect(target) else vm.ble.scan()
+        }
+        returning=false
     }
     DisposableEffect(Unit) { onDispose { vm.ble.stopScan() } }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) {
         vm.ble.stopScan()
-    }
-    if (!link.connected && link.found.isEmpty() && !link.scanning && !denied && link.selected==null) {
-        CardBlock {
-            Line {
-                Heading(vm.calibration.name,Modifier.weight(1f))
-                Text(vm.profile.dimensions,color=Mint,fontSize=15.sp,fontWeight=FontWeight.Bold)
-            }
-            AnimatedSample(remember(vm.profile,vm.calibration.fit,vm.drawing.project) { vm.calibration.adapt(vm.drawing.project.frames) },Modifier.fillMaxWidth().clip(Shape).clickable { go(1) })
-            Line {
-                Column(Modifier.weight(1f)) {
-                    Text(vm.drawing.project.name,fontWeight=FontWeight.SemiBold,fontSize=16.sp,maxLines=1)
-                    Text("Предпросмотр на телефоне",color=Muted,fontSize=12.sp)
-                }
-                Minor("На холст") { go(1) }
-            }
-        }
     }
     if (!link.connected) {
         if (link.message!="Нет подключения") Info(link.message,if (link.scanning) Mint else Apricot)
@@ -62,8 +48,20 @@ private val effects = listOf("Смена цвета","Радуга по диаг
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Minor("Остановить поиск",Modifier.fillMaxWidth()) { vm.ble.stopScan() }
         } else {
-            Action(if (link.found.isEmpty()) "Найти штору" else "Искать снова") { grant.launch(permissions) }
-            if (link.selected!=null) Minor("Подключиться снова",Modifier.fillMaxWidth()) { vm.ble.connect(link.selected) }
+            val target = link.selected ?: remembered
+            if (target!=null && link.found.isEmpty()) {
+                Action("Подключить · ${target.name}") {
+                    returning=true
+                    grant.launch(permissions)
+                }
+                Minor("Выбрать другую штору",Modifier.fillMaxWidth()) {
+                    returning=false
+                    grant.launch(permissions)
+                }
+            } else Action(if (link.found.isEmpty()) "Найти штору" else "Искать снова") {
+                returning=false
+                grant.launch(permissions)
+            }
         }
         if (denied) {
             CardBlock {
@@ -76,17 +74,8 @@ private val effects = listOf("Смена цвета","Радуга по диаг
             }
         }
         if (link.found.isEmpty()) {
-            Info("Закройте Surplife на других телефонах и включите Bluetooth. Выберите штору по имени и ID устройства.")
+            if (remembered==null) Info("Закройте Surplife на других телефонах и включите Bluetooth. Выберите штору по имени и ID устройства.")
             if (Build.VERSION.SDK_INT<31) Info("Для поиска включите геолокацию на телефоне.")
-            HorizontalDivider(color=Elevated)
-            Line {
-                Column(Modifier.weight(1f)) {
-                    Text("Калибровка",fontWeight=FontWeight.Medium)
-                    Text("${vm.profile.description} · ${vm.profile.verified.size} из ${vm.profile.size}",color=Muted,fontSize=13.sp)
-                }
-                TextButton(onClick={go(2)}) { Text("Настроить") }
-            }
-            Minor("Открыть галерею",Modifier.fillMaxWidth()) { go(GALLERY_PAGE) }
         } else {
             Info("Нажмите на устройство для подключения. У семейства C2 ожидается ID 00C2.")
             link.found.forEach { item ->
@@ -103,38 +92,44 @@ private val effects = listOf("Смена цвета","Радуга по диаг
         }
         return
     }
-    CardBlock {
-        Line {
-            Heading(link.selected?.name.orEmpty(),Modifier.weight(1f))
-            TextButton(onClick={vm.ble.disconnect()}) { Text(if (link.busy) "Прервать" else "Отключить",color=Apricot) }
+    if (!link.c2) {
+        CardBlock {
+            Info(link.message,if (link.busy) Mint else Apricot)
+            if (link.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else if (link.ready) Minor("Прочитать состояние") { vm.ble.query() }
+            Minor(if (link.busy) "Отменить" else "Отключить",Modifier.fillMaxWidth()) { vm.ble.disconnect() }
         }
-        Info("${link.selected?.address}\n${link.selected?.label}\nMTU ${link.mtu} · фрагмент до ${link.limit} Б")
-        link.lamp?.let {
-            Info("EA81 · ID ${it.product.codeHex()} · LED ${it.led}\n" +
-                when (it.on) { true -> "Включено"; false -> "Выключено"; null -> "Питание неизвестно" } + " · ${it.description}")
-            if (it.product==0xc2) Info("Байты 17–18 · ${it.countHint ?: "—"}. Возможное число ламп, требует проверки.",Apricot)
-        }
-        if (link.busy && link.progress==null) LinearProgressIndicator(Modifier.fillMaxWidth())
-        Info(link.message,Mint)
-        Line {
-            Minor("Прочитать состояние",Modifier.weight(1f),link.ready && !link.busy) { vm.ble.query() }
-            Minor("Журнал") { go(3) }
-        }
+        return
     }
-    if (!link.c2) return
+    if (link.progress!=null) Info(link.message,Mint)
     val enabled = !link.busy
     CardBlock {
         Line {
             Action("Включить",Modifier.weight(1f),enabled) { vm.ble.control(C2.power(true)) }
             Minor("Выключить",Modifier.weight(1f),enabled) { vm.ble.control(C2.power(false)) }
         }
-        Heading("Свет")
-        Palette(vm)
         Levels(vm)
-        Action("Применить цвет",enabled=enabled) { vm.ble.control(C2.color(vm.color,vm.brightness)) }
-        Info("Яркость и скорость — заданные значения. Они применяются при отправке команды.")
+        HorizontalDivider(color=Elevated)
+        Heading("Анимация из памяти")
+        Line {
+            Action("Воспроизвести",Modifier.weight(1.3f),enabled) {
+                vm.ble.control(C2.play(vm.speed,vm.brightness))
+            }
+            Minor("Макс. · 100",Modifier.weight(1f),enabled) {
+                vm.speed=100
+                vm.ble.control(C2.play(vm.speed,vm.brightness))
+            }
+        }
+        Info("Выберите скорость и нажмите «Воспроизвести». «Макс.» сразу запускает анимацию на скорости 100.")
+        Minor("Показать первый кадр",Modifier.fillMaxWidth(),enabled) {
+            vm.ble.control(C2.play(vm.speed,vm.brightness,true))
+        }
     }
-    HardwareMusic(vm,link)
+    CardBlock {
+        Heading("Один цвет")
+        Palette(vm)
+        Action("Применить цвет",enabled=enabled) { vm.ble.control(C2.color(vm.color,vm.brightness)) }
+    }
     CardBlock {
         Heading("Встроенные эффекты")
         var effect by rememberSaveable { mutableIntStateOf(1) }
@@ -143,10 +138,43 @@ private val effects = listOf("Смена цвета","Радуга по диаг
             vm.ble.control(C2.effect(effect+1,vm.speed,vm.brightness))
         }
         Info("Номера взяты с другой шторы C2. Набор эффектов может отличаться.")
-        Heading("Из памяти шторы")
-        Line {
-            Minor("Воспроизвести",Modifier.weight(1f),enabled) { vm.ble.control(C2.play(vm.speed,vm.brightness)) }
-            Minor("Первый кадр",Modifier.weight(1f),enabled) { vm.ble.control(C2.play(vm.speed,vm.brightness,true)) }
+    }
+}
+
+@Composable fun DeviceDetails(vm: CurtainModel,link: Link,close: () -> Unit,go: (Int) -> Unit) {
+    val device = link.selected ?: link.remembered
+    var removing by remember { mutableStateOf(false) }
+    if (removing) {
+        Sheet("Забыть штору?",{removing=false},"Забыть",{
+            vm.ble.forget()
+            go(0)
+        }) {
+            Info("Связь будет закрыта. Для нового подключения понадобится поиск. Рисунки и калибровки останутся на телефоне.")
+        }
+        return
+    }
+    Sheet(device?.name ?: "Подключение",close,"Журнал",{go(3)}) {
+        Info(link.message,if (link.c2) Mint else Apricot)
+        if (link.remembered!=null) Info("Сохранена · ${link.remembered.name}")
+        if (link.connected) {
+            device?.let { Info("${it.address}\n${it.label}") }
+            Info("MTU ${link.mtu} · фрагмент до ${link.limit} Б")
+            link.lamp?.let {
+                Info("EA81 · ID ${it.product.codeHex()} · LED ${it.led}\n"+
+                    when (it.on) { true -> "Включено"; false -> "Выключено"; null -> "Питание неизвестно" }+" · ${it.description}")
+                if (it.product==0xc2) Info("Предполагаемый размер буфера · ${it.countHint ?: "—"}")
+            }
+            Minor("Обновить состояние",Modifier.fillMaxWidth(),link.ready && !link.busy) { vm.ble.query() }
+            Minor(if (link.busy) "Прервать и отключиться" else "Отключить",Modifier.fillMaxWidth()) {
+                vm.ble.disconnect()
+                go(0)
+            }
+        } else {
+            device?.let { Info(it.address) }
+            Minor("К подключению",Modifier.fillMaxWidth()) { go(CONNECT) }
+        }
+        if (link.remembered!=null) TextButton(onClick={removing=true},enabled=!link.busy) {
+            Text("Забыть штору",color=Apricot)
         }
     }
 }

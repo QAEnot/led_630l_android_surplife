@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.bluetooth.*
 import android.bluetooth.le.*
 import android.content.Context
+import android.content.pm.PackageManager
+import androidx.core.content.edit
 import android.os.Build
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -41,18 +43,25 @@ data class Link(
     val selected: Found? = null, val connected: Boolean = false, val ready: Boolean = false,
     val busy: Boolean = false, val message: String = "Нет подключения",
     val mtu: Int = 23, val lamp: LampState? = null, val progress: Float? = null,
-    val gatt: String = "", val lastTest: String = ""
+    val gatt: String = "", val lastTest: String = "", val remembered: Found? = null
 ) {
     val limit get() = minOf(mtu-3,182)
     val c2 get() = ready && lamp?.product == 0xc2 &&
         (selected?.ad == null || selected.ad.product == 0xc2)
+    val confirmed get() = selected?.takeIf { connected && c2 }
 }
 
 // Calls and callbacks share a serial dispatcher. A connection owns its channels and sequence.
 // Late callbacks cannot unblock an operation on a replacement GATT instance.
 @SuppressLint("MissingPermission")
 class BleSession(private val app: Context, private val log: Diagnostics) {
-    val state = MutableStateFlow(Link())
+    private val saved = app.getSharedPreferences("last_curtain",Context.MODE_PRIVATE)
+    private fun lastDevice(): Found? {
+        val address = saved.getString("address",null) ?: return null
+        if (!BluetoothAdapter.checkBluetoothAddress(address)) return null
+        return Found(address,saved.getString("name",null) ?: "Штора",0,"",null)
+    }
+    val state = MutableStateFlow(Link(remembered=lastDevice()))
     private var ui: Link
         get() = state.value
         set(value) { state.value = value }
@@ -61,6 +70,48 @@ class BleSession(private val app: Context, private val log: Diagnostics) {
     private var scan: ScanCallback? = null
     private var scanTimer: Job? = null
     private var connection: Connection? = null
+    private var retry: Job? = null
+    private val restore = RestorePolicy(saved.getBoolean("automatic",true))
+
+    fun visible(active: Boolean) = scope.launch {
+        restore.visibility(active)
+        if (active) scheduleRestore() else retry?.cancel()
+    }
+    private fun scheduleRestore() {
+        val device=ui.remembered ?: return
+        if (connection!=null || scan!=null || retry?.isActive==true) return
+        val delayMs=restore.nextDelay() ?: return
+        retry=scope.launch {
+            delay(delayMs)
+            retry=null
+            if (connection!=null || scan!=null || ui.remembered?.address!=device.address) return@launch
+            if (Build.VERSION.SDK_INT>=31 &&
+                app.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)!=PackageManager.PERMISSION_GRANTED)
+                return@launch
+            if (runCatching { adapter?.isEnabled }.getOrNull()==true) open(device)
+        }
+    }
+    private fun rememberConfirmed() {
+        val item=ui.confirmed ?: return
+        restore.confirmed()
+        if (item.address!=saved.getString("address",null) || item.name!=saved.getString("name",null) ||
+            !saved.getBoolean("automatic",true)) {
+            saved.edit {
+                putString("address",item.address)
+                putString("name",item.name)
+                putBoolean("automatic",true)
+            }
+        }
+        ui=ui.copy(remembered=item)
+    }
+    fun forget() = scope.launch {
+        retry?.cancel()
+        restore.pause()
+        if (scan!=null) stop()
+        connection?.end("Соединение закрыто")
+        saved.edit { clear() }
+        ui=Link()
+    }
 
     private fun message(text: String) {
         log.add(text)
@@ -68,6 +119,8 @@ class BleSession(private val app: Context, private val log: Diagnostics) {
     }
     fun scan() = scope.launch {
         if (connection != null || scan != null) return@launch
+        retry?.cancel()
+        restore.pause()
         try {
             val a = adapter ?: error("На телефоне нет Bluetooth")
             check(a.isEnabled) { "Включите Bluetooth и повторите поиск" }
@@ -117,23 +170,57 @@ class BleSession(private val app: Context, private val log: Diagnostics) {
     fun stopScan() = scope.launch { if (scan != null) stop() }
     fun connect(device: Found) = scope.launch {
         if (connection != null) return@launch
+        retry?.cancel()
+        restore.pause()
         if (scan != null) stop()
-        ui = Link(selected=device, connected=true, busy=true)
+        open(device)
+    }
+    private fun open(device: Found) {
+        ui = Link(selected=device, connected=true, busy=true,remembered=ui.remembered)
         log.add("Выбрано $device")
         message("Подключение к ${device.name}…")
         val c = Connection()
         connection = c
         c.start()
     }
-    fun disconnect() = scope.launch { connection?.end("Соединение закрыто") }
+    fun disconnect() = scope.launch {
+        retry?.cancel()
+        restore.pause()
+        saved.edit { putBoolean("automatic",false) }
+        connection?.end("Соединение закрыто")
+    }
     fun close() {
         scope.launch {
+            restore.pause()
+            retry?.cancel()
             if (scan != null) stop()
             connection?.end("Приложение закрыто")
             scope.cancel()
         }
     }
     fun query() = submit(false) { readState() }
+    // Reserve the same serial worker as file uploads for the lifetime of a stream.
+    // A stop cancels pending snapshots, but never cuts a fragmented GATT packet.
+    internal fun startFeed(feed:LiveFeed,target:Found) = scope.launch {
+        val c=connection
+        if (c==null || ui.confirmed!=target || ui.busy) {
+            feed.finished.complete(Unit)
+            return@launch
+        }
+        val accepted=c.operations.trySend {
+            try {
+                log.add(if (feed.paint!=null) "Рисование E20C" else "Спектр E20A")
+                feed.run { data ->
+                    check(ui.confirmed==target) { "Сменилось устройство" }
+                    transfer.send(data)
+                }
+                message("Прямая передача остановлена")
+            } finally {
+                feed.finished.complete(Unit)
+            }
+        }.isSuccess
+        if (accepted) ui=ui.copy(busy=true) else feed.finished.complete(Unit)
+    }
     fun control(cmd: ByteArray) = submit {
         transfer.send(cmd)
         message("GATT-запись завершена. Проверьте свет на шторе.")
@@ -182,6 +269,7 @@ class BleSession(private val app: Context, private val log: Diagnostics) {
             gatt = null
             ui = ui.copy(connected=false, ready=false, busy=false, progress=null)
             message(reason)
+            scheduleRestore()
         }
         private fun handle(g: BluetoothGatt, f: () -> Unit) {
             scope.launch { if (connection === this@Connection && gatt === g) f() }
@@ -227,6 +315,7 @@ class BleSession(private val app: Context, private val log: Diagnostics) {
             C2.state(body)?.let {
                 log.add("EA81 $it")
                 ui = ui.copy(lamp=it)
+                rememberConfirmed()
                 states.trySend(it)
             }
         }
@@ -311,6 +400,7 @@ class BleSession(private val app: Context, private val log: Diagnostics) {
             val subscription = "FF02 CCCD=${enable.hex()} · FF01 тип=$writeType · MTU=${ui.mtu} · предел=${ui.limit}"
             log.add(subscription)
             ui = ui.copy(ready=true,gatt=report+subscription)
+            rememberConfirmed()
             readState()
             ui = ui.copy(busy=false)
         }

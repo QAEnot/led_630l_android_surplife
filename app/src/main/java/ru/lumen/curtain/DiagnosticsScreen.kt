@@ -168,7 +168,7 @@ private fun moveSelection(kind: Pattern, pos: Int, delta: Int, p: Profile): Int 
     }) { Info("Профиль из файла будет добавлен отдельно и станет активным.") }
     CardBlock {
         Heading("Наблюдения")
-        SelectionContainer { Info(vm.notes.ifEmpty { "Запишите результат на вкладке «Проверка»." }) }
+        SelectionContainer { Info(vm.notes.ifEmpty { "Запишите результат в разделе «Проверка»." }) }
     }
     CardBlock {
         Heading("Последние события")

@@ -1,0 +1,41 @@
+template:
+  - button:
+      - name: "Анимация гирлянды"
+        unique_id: svetotochki_curtain_play
+        press:
+          - action: light.turn_on
+            target:
+              entity_id: light.curtain
+          - action: surplife_ble.play_animation
+            target:
+              entity_id: light.curtain
+            data:
+              mode: 1
+              speed: 50
+              brightness: 20
+      - name: "Быстрая анимация"
+        unique_id: svetotochki_curtain_fast
+        press:
+          - action: light.turn_on
+            target:
+              entity_id: light.curtain
+          - action: surplife_ble.play_animation
+            target:
+              entity_id: light.curtain
+            data:
+              mode: 1
+              speed: 100
+              brightness: 20
+      - name: "Первый кадр"
+        unique_id: svetotochki_curtain_first
+        press:
+          - action: light.turn_on
+            target:
+              entity_id: light.curtain
+          - action: surplife_ble.play_animation
+            target:
+              entity_id: light.curtain
+            data:
+              mode: 2
+              speed: 50
+              brightness: 20

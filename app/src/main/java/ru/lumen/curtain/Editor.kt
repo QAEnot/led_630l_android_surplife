@@ -1,7 +1,5 @@
 package ru.lumen.curtain
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -17,16 +15,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import java.io.File
 
 @Composable fun Editor(vm: CurtainModel,link: Link,go: (Int) -> Unit) {
     var dialog by rememberSaveable { mutableStateOf("") }
     var playing by remember { mutableStateOf(false) }
     val d = vm.drawing
     val frames = d.project.frames
-    var title by rememberSaveable { mutableStateOf("") }
     val close = { dialog="" }
-    val picker = rememberLauncherForActivityResult(OpenDocument()) { it?.let(vm::importMedia) }
+    var live by remember { mutableStateOf(false) }
+    val target=remember(frames,vm.profile,vm.calibration.fit) { vm.calibration.adapt(frames) }
+    val current=remember(d.frame,vm.profile,vm.calibration.fit) {
+        d.frame.resize(vm.profile.cols,vm.profile.lines,vm.calibration.fit)
+    }
     LaunchedEffect(playing,frames) {
         while (playing && frames.size>1) {
             delay(vm.drawing.frame.ms.toLong())
@@ -34,10 +34,27 @@ import java.io.File
         }
     }
     Line {
-        Heading(d.project.name.take(20),Modifier.weight(1f))
-        Minor("Библиотека · ${vm.library.size}") { dialog="library" }
+        Text("${d.frame.w} × ${d.frame.h}",Modifier.weight(1f),color=Muted)
+        Minor("Новый",enabled=!live) {playing=false;dialog="new"}
+        Minor("Мои") { go(MINE) }
+        IconButton(onClick={playing=false;vm.undo()},enabled=vm.canUndo) { Icon(Icons.Default.Refresh,"Отменить действие") }
     }
-    Matrix(d.frame.pixels,Modifier.fillMaxWidth(),w=d.frame.w,draw={ pos,start -> playing=false; vm.paint(pos,start) })
+    Matrix(d.frame.pixels,Modifier.widthIn(max=382.dp).fillMaxWidth(),w=d.frame.w,draw={ pos,start -> playing=false; vm.paint(pos,start) })
+    Palette(vm)
+    Line {
+        Box(Modifier.weight(1f)) { Tabs(Tool.entries.map { it.title },vm.tool.ordinal) {vm.tool=Tool.entries[it]} }
+        IconButton(onClick={playing=false;vm.clear()}) { Icon(Icons.Default.Clear,"Очистить кадр",tint=Apricot) }
+    }
+    LiveControl(vm,link,current.pixels,active={live=it})
+    Line {
+        Minor("Сохранить",Modifier.weight(1f),!vm.working) { playing=false;dialog="save" }
+        if (!live) Box(Modifier.weight(1.45f)) { Send(vm,link,d.project.name,target,go) }
+    }
+    HorizontalDivider(color=Elevated)
+    Line {
+        Heading("Кадры",Modifier.weight(1f))
+        Minor("＋ Копия кадра") { playing=false;vm.duplicate() }
+    }
     Line {
         IconButton(onClick={playing=false;vm.frame((d.index+frames.size-1)%frames.size)},enabled=frames.size>1) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft,"Назад")
@@ -50,81 +67,21 @@ import java.io.File
         IconButton(onClick={playing=!playing},enabled=frames.size>1) {
             if (playing) Text("Стоп",fontSize=13.sp) else Icon(Icons.Default.PlayArrow,"Предпросмотр")
         }
-        IconButton(onClick={playing=false;vm.duplicate()}) { Icon(Icons.Default.AddCircle,"Копия кадра") }
         IconButton(onClick={playing=false;vm.remove()},enabled=frames.size>1) { Icon(Icons.Default.Delete,"Удалить кадр") }
     }
-    Palette(vm)
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(7.dp),
-        verticalAlignment=Alignment.CenterVertically) {
-        Tool.entries.forEach { tool ->
-            FilterChip(selected=vm.tool==tool,onClick={vm.tool=tool},label={ Text(tool.title) })
-        }
-        IconButton(onClick={playing=false;vm.undo()},enabled=vm.canUndo) { Icon(Icons.Default.Refresh,"Отмена") }
-        IconButton(onClick={playing=false;vm.clear()}) { Icon(Icons.Default.Clear,"Очистить",tint=Apricot) }
-    }
-    Line {
-        Minor("Импорт",Modifier.weight(1f)) { playing=false;dialog="import" }
-        Minor("Текст",Modifier.weight(1f)) { playing=false;dialog="text" }
-        Minor("Сохранить",Modifier.weight(1.25f)) { title=d.project.name;dialog="save" }
-    }
-    val target = remember(frames,vm.profile,vm.calibration.fit) { vm.calibration.adapt(frames) }
+    Text(d.project.name,maxLines=1,overflow=TextOverflow.Ellipsis)
     Info("${vm.calibration.label} · ${vm.calibration.fit.title}")
-    if (target.first().w!=d.frame.w || target.first().h!=d.frame.h || target.size!=frames.size) {
+    if (current.w!=d.frame.w || current.h!=d.frame.h || target.size!=frames.size) {
         AnimatedSample(target,Modifier.fillMaxWidth())
         Info("На шторе · ${target.size} из ${frames.size} кадров")
     }
-    Send(vm,link,d.project.name,target,go)
-    if (frames.size>1) Info("Предпросмотр учитывает задержки кадров. На шторе все кадры идут с одной скоростью.")
-    Info("Плюс создаёт копию кадра. Крестик очищает кадр, круговая стрелка отменяет последнее действие.")
+    if (frames.size>1) Info("Предпросмотр учитывает задержки кадров. На шторе у всех кадров одна скорость.")
     when (dialog) {
-        "save" -> Sheet("Сохранить копию",close,"Сохранить",{vm.save(title);close()}) {
-            OutlinedTextField(title,{title=it.take(50)},label={Text("Название")},singleLine=true)
-        }
-        "import" -> Sheet("Изображение или GIF",close,"Выбрать файл",{
-            close()
-            picker.launch(arrayOf("image/png","image/jpeg","image/gif"))
+        "save" -> SaveProject(vm,d.project,close)
+        "new" -> Sheet("Новый холст",close,"Создать",{
+            vm.show(blankProject(vm.profile));close()
         }) {
-            Info("PNG, JPEG или GIF до 16 МБ. Результат заменит кадры на холсте.")
-            Toggle("Обрезать по краям",vm.options.crop) { vm.options=vm.options.copy(crop=it) }
-            Info(if (vm.options.crop) "Заполнить всю сетку" else "Вписать целиком с полями")
-            Toggle("Сглаживание фото",vm.options.smooth) { vm.options=vm.options.copy(smooth=it) }
-            Toggle("Цвет кисти для фона",vm.options.background!=0) {
-                vm.options=vm.options.copy(background=if (it) vm.color else 0)
-            }
-            Info("Если выключено, поля и прозрачность станут чёрными.")
-        }
-        "text" -> {
-            var text by rememberSaveable { mutableStateOf("") }
-            var scroll by rememberSaveable { mutableStateOf(true) }
-            Sheet("Надпись",close,"На холст",{vm.text(text,scroll);close()}) {
-                OutlinedTextField(text,{text=it.take(32)},label={Text("Текст")},singleLine=true)
-                Palette(vm)
-                Toggle("Бегущая строка",scroll) { scroll=it }
-                Info("Текст создаст новый рисунок. Длинная строка прокручивается более крупными шагами.")
-            }
-        }
-        "library" -> {
-            var removing by remember { mutableStateOf<File?>(null) }
-            Sheet("Библиотека",close,"Новый холст",{playing=false;vm.show(Project("Новый рисунок",listOf(Frame(IntArray(vm.profile.size),w=vm.profile.cols))));close()}) {
-                Minor("Галерея картинок и анимаций",Modifier.fillMaxWidth()) { close();go(GALLERY_PAGE) }
-                Info("Мои рисунки · ${vm.library.size}")
-                vm.library.forEach { (file,project) ->
-                    Line {
-                        Row(Modifier.weight(1f).clickable {playing=false;vm.show(project);close()},
-                            verticalAlignment=Alignment.CenterVertically) {
-                            Matrix(project.frames.first().pixels,Modifier.width(58.dp),w=project.frames.first().w)
-                            Spacer(Modifier.width(10.dp))
-                            Text("${project.name} · ${project.frames.size}",maxLines=2,overflow=TextOverflow.Ellipsis)
-                        }
-                        IconButton(onClick={removing=file}) { Icon(Icons.Default.Delete,"Удалить ${project.name}") }
-                    }
-                }
-            }
-            removing?.let { file ->
-                Sheet("Удалить из библиотеки?",{removing=null},"Удалить",{vm.delete(file);removing=null}) {
-                    Info("Текущий холст останется без изменений.")
-                }
-            }
+            Info("Откроется пустая сетка ${vm.profile.dimensions}. Сохраните текущую работу, если она вам нужна.")
         }
     }
 }
@@ -136,9 +93,9 @@ import java.io.File
     val missing = remember(p,frames,probe) { probe==null && !p.covers(frames) }
     when {
         p.mapping==null && probe==null -> Action("Задать карту адресов") { go(2) }
-        missing -> Info("Часть горящих точек без адреса. Уточните карту на вкладке «Проверка».",Apricot)
+        missing -> Info("Часть горящих точек без адреса. Уточните карту в разделе «Проверка».",Apricot)
         bytes>BYTE_LIMIT -> Info("Нужно $bytes Б. Лимит приложения — $BYTE_LIMIT Б. Оставьте до ${BYTE_LIMIT/((p.count ?: N)*2)} кадров.",Apricot)
-        !link.c2 -> Action("Подключить штору") { go(0) }
+        !link.c2 -> Action("Подключить штору") { go(CONNECT) }
         link.busy -> Minor("Прервать и отключиться",Modifier.fillMaxWidth()) { vm.ble.disconnect() }
         else -> Action("Отправить на штору") { confirm=true }
     }

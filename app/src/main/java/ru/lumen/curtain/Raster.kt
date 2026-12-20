@@ -9,9 +9,10 @@ data class Frame(val pixels: Pixels, val ms: Int = 300, val w: Int = W) {
 }
 
 // ARGB input; compose against the background before area averaging. Output is always RGB.
-fun raster(src: IntArray, w: Int, h: Int, opts: ImportOptions): Pixels {
+fun raster(src: IntArray, w: Int, h: Int, opts: ImportOptions, cols:Int=W, lines:Int=H): Pixels {
     require(w > 0 && h > 0 && w.toLong()*h == src.size.toLong())
-    val scale = if (opts.crop) maxOf(W.toDouble()/w,H.toDouble()/h) else minOf(W.toDouble()/w,H.toDouble()/h)
+    require(cols in 1..MAX_PIXELS && lines in 1..MAX_PIXELS && cols*lines<=MAX_PIXELS)
+    val scale = if (opts.crop) maxOf(cols.toDouble()/w,lines.toDouble()/h) else minOf(cols.toDouble()/w,lines.toDouble()/h)
     fun over(col: Int): Int {
         val a = col ushr 24
         if (a == 255) return col and 0xffffff
@@ -19,9 +20,11 @@ fun raster(src: IntArray, w: Int, h: Int, opts: ImportOptions): Pixels {
             (opts.background shr shift and 255)*(255-a)+127)/255) shl shift
         return mix(16) or mix(8) or mix(0)
     }
-    return grid { x,y ->
-        val cx = (x+0.5-W/2.0)/scale+w/2.0
-        val cy = (y+0.5-H/2.0)/scale+h/2.0
+    return IntArray(cols*lines) { i ->
+        val x=i%cols
+        val y=i/cols
+        val cx = (x+0.5-cols/2.0)/scale+w/2.0
+        val cy = (y+0.5-lines/2.0)/scale+h/2.0
         if (cx < 0 || cy < 0 || cx >= w || cy >= h) opts.background
         else if (!opts.smooth || scale >= 1) over(src[cy.toInt()*w+cx.toInt()])
         else {

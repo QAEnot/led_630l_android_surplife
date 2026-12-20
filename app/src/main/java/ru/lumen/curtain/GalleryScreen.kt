@@ -1,15 +1,13 @@
 package ru.lumen.curtain
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.*
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -27,54 +25,66 @@ import kotlinx.coroutines.delay
 
 const val GALLERY_PAGE = 4
 
-@Composable fun GalleryScreen(vm: CurtainModel,link: Link,go: (Int) -> Unit) {
-    var filter by rememberSaveable { mutableIntStateOf(0) }
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    val items = when (filter) {
-        1 -> Gallery.pictures
-        2 -> Gallery.animations
-        3 -> Gallery.music
-        else -> Gallery.all + Gallery.music
+private data class Entry(val key:String,val project:Project,val file:java.io.File?=null)
+
+@Composable fun GalleryScreen(vm:CurtainModel,link:Link,go:(Int)->Unit,filter:Int,change:(Int)->Unit,
+                              selected:String?,choose:(String?)->Unit) {
+    val music=filter==4
+    val items = remember(filter,vm.library) {
+        if (filter==3) vm.library.map { (file,project) -> Entry(file.name,project,file) }
+        else when (filter) {
+            1 -> Gallery.pictures
+            2 -> Gallery.animations
+            4 -> Gallery.music
+            else -> Gallery.all
+        }.map { Entry(it.name,it) }
     }
     val grid = key(filter) { rememberLazyGridState() }
-    val index = items.indexOfFirst { it.name==selected }
+    val index = items.indexOfFirst { it.key==selected }
     if (index>=0) {
-        BackHandler { selected=null }
         key(selected) {
-            ScenePreview(vm,link,items[index],go,{ selected=null }) { offset ->
-                selected = items[(index+offset+items.size)%items.size].name
+            ScenePreview(vm,link,items[index],music,go,{ choose(null) }) { offset ->
+                choose(items[(index+offset+items.size)%items.size].key)
             }
         }
         return
     }
-
-    Line {
-        Box(Modifier.weight(1f)) { ProfileChoice(vm) }
-        Minor("Настроить") { go(2) }
-    }
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp)).background(Panel)
-        .padding(4.dp).selectableGroup()) {
-        listOf("Все","Картинки","Анимации","Музыка").forEachIndexed { i,title ->
-            val active = i==filter
-            Box(Modifier.weight(if (i==0) .58f else 1f).clip(RoundedCornerShape(12.dp))
-                .background(if (active) Mint else Color.Transparent)
-                .selectable(active,role=Role.Tab) { filter=i }.heightIn(min=41.dp),
-                contentAlignment=Alignment.Center) {
-                Text(title,color=if (active) Ink else Muted,fontWeight=FontWeight.SemiBold,fontSize=13.sp)
+    if (!music) {
+        val add=importAction(vm) { change(3);choose(null) }
+        Line {
+            Box(Modifier.weight(1f)) { ProfileChoice(vm) }
+            Minor("＋ Импорт",enabled=!vm.working,click=add)
+        }
+        Tabs(listOf("Все","Картинки","Анимации","Мои"),filter,change)
+        if (items.isEmpty()) {
+            CardBlock {
+                Heading("Мои работы")
+                Info(if(vm.working) "Загружаем…" else "Здесь появятся ваши рисунки, надписи и файлы с телефона.")
+                Action("Добавить фото или GIF",enabled=!vm.working,click=add)
+                Minor("Открыть холст",Modifier.fillMaxWidth()) { go(1) }
             }
         }
     }
     LazyVerticalGrid(columns=GridCells.Fixed(2),state=grid,
         contentPadding=PaddingValues(bottom=18.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),
         verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        items(items,key={it.name}) { project -> Tile(project,vm.calibration) { selected=project.name } }
+        if (music) item(span={ GridItemSpan(maxLineSpan) }) {
+            Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                if (link.c2) HardwareMusic(vm,link)
+                Info("Выберите стиль. Внутри можно включить микрофон телефона или посмотреть демо.")
+            }
+        }
+        items(items,key={it.key}) { entry -> Tile(entry,vm.calibration) { choose(entry.key) } }
     }
 }
 
-@Composable private fun Tile(project: Project,calibration: Calibration,open: () -> Unit) {
+@Composable private fun Tile(entry: Entry,calibration: Calibration,open: () -> Unit) {
+    val project=entry.project
     val animated = project.frames.size>1
     val cover = remember(project,calibration.map,calibration.fit) {
-        calibration.adapt(project.copy(frames=project.frames.take(1)).sprite().frames).first()
+        val sample=project.frames.firstOrNull { f -> f.pixels.any { it!=0 } } ?: project.frames.first()
+        val cover=project.copy(frames=listOf(sample))
+        calibration.adapt(if (entry.file==null) cover.sprite().frames else cover.frames).first()
     }
     val shape = RoundedCornerShape(18.dp)
     Column(Modifier.fillMaxWidth().clip(shape).background(Panel).clickable(
@@ -99,13 +109,20 @@ const val GALLERY_PAGE = 4
     }
 }
 
-@Composable private fun ScenePreview(vm: CurtainModel,link: Link,project: Project,go: (Int) -> Unit,
+@Composable private fun ScenePreview(vm: CurtainModel,link: Link,entry:Entry,music:Boolean,go: (Int) -> Unit,
                                      close: () -> Unit,advance: (Int) -> Unit) {
-    val visual = Visual.entries.find { it.title==project.name }
+    val project=entry.project
+    val visual = if (music) Visual.entries.find { it.title==project.name } else null
+    var deleting by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
     var listening by remember { mutableStateOf(false) }
     val clip = visual?.let { vm.musicClips[it] }
-    val original = remember(project,clip) { (clip ?: project).sprite() }
+    val original = remember(project,clip) { if (entry.file==null) (clip ?: project).sprite() else project }
     val frames = remember(original,vm.profile,vm.calibration.fit) { vm.calibration.adapt(original.frames) }
+    if (deleting && entry.file!=null) Sheet("Удалить работу?",{deleting=false},"Удалить",{
+        vm.delete(entry.file);close()
+    }) { Info("«${project.name}» исчезнет из галереи. Файл в памяти телефона, из которого сделан импорт, сохранится.") }
+    if (saving) SaveProject(vm,original) { saving=false }
     var playing by rememberSaveable { mutableStateOf(frames.size>1) }
     var cursor by rememberSaveable { mutableIntStateOf(0) }
     val index = cursor.coerceIn(frames.indices)
@@ -124,12 +141,15 @@ const val GALLERY_PAGE = 4
                 Text("К списку")
             }
             Spacer(Modifier.weight(1f))
+            if (entry.file!=null) IconButton(onClick={deleting=true},enabled=!vm.working) {
+                Icon(androidx.compose.material.icons.Icons.Default.Delete,"Удалить работу",tint=Apricot)
+            }
             IconButton(onClick={advance(-1)}) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft,"Назад") }
             IconButton(onClick={advance(1)}) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight,"Дальше") }
         }
         if (listening && visual!=null) {
             Heading(visual.title)
-            Microphone(vm,visual,true,{listening=it}) { vm.musicClips[visual]=it;cursor=0;playing=true }
+            Microphone(vm,link,visual,true,{listening=it}) { vm.musicClips[visual]=it;cursor=0;playing=true }
             return@Column
         }
         CardBlock {
@@ -149,14 +169,17 @@ const val GALLERY_PAGE = 4
             if (frames.size<original.frames.size) Info("Для буфера отобрано ${frames.size} из ${original.frames.size} кадров.")
         }
         if (visual!=null) {
-            Microphone(vm,visual,false,{listening=it}) { vm.musicClips[visual]=it }
+            Microphone(vm,link,visual,false,{listening=it}) { vm.musicClips[visual]=it }
             if (clip!=null) Minor("Вернуть демо") { vm.musicClips.remove(visual);cursor=0 }
         }
         Send(vm,link,original.name,frames,go)
-        Minor("На холст",Modifier.fillMaxWidth(),!vm.working) {
+        Line {
+          if (entry.file==null) Minor("Сохранить",Modifier.weight(1f),!vm.working) {saving=true}
+          Minor("На холст",Modifier.weight(1f),!vm.working) {
             vm.show(original)
             vm.frame(index*original.frames.size/frames.size)
             go(1)
+          }
         }
         Info("На холсте можно изменить рисунок и сохранить свою копию. Исходник останется в галерее.")
     }

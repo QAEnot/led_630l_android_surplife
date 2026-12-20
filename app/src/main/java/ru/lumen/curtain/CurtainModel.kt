@@ -15,6 +15,8 @@ data class Drawing(val project: Project,val index: Int = 0) {
     val frame get() = project.frames[index]
 }
 
+fun blankProject(p:Profile)=Project("Новый рисунок",listOf(Frame(IntArray(p.size),w=p.cols)))
+
 class CurtainModel(app: Application): AndroidViewModel(app) {
     private val store = Store(app)
     private val resolver = app.contentResolver
@@ -38,7 +40,7 @@ class CurtainModel(app: Application): AndroidViewModel(app) {
         set(value) { select(calibration.copy(speed=value)) }
     var color by mutableIntStateOf(0x00ff90)
     var tool by mutableStateOf(Tool.PEN)
-    var drawing by mutableStateOf(Drawing(Gallery.pictures.first().sprite()))
+    var drawing by mutableStateOf(Drawing(blankProject(profile)))
         private set
     var options by mutableStateOf(ImportOptions())
     var library by mutableStateOf<List<Pair<File,Project>>>(emptyList())
@@ -117,6 +119,8 @@ class CurtainModel(app: Application): AndroidViewModel(app) {
         val list = profiles.toMutableList()
         val index = list.indexOfFirst { it.name==next.name }
         if (index<0) list.add(next) else list[index]=next
+        if (profile.dimensions!=next.map.dimensions && !canUndo && drawing.project.frames.size==1 &&
+            drawing.frame.pixels.all { it==0 }) drawing=Drawing(blankProject(next.map))
         calibration=next
         profiles=list
         store.profiles(list,next.name)
@@ -154,12 +158,12 @@ class CurtainModel(app: Application): AndroidViewModel(app) {
         }
     }
     init { work { refresh() } }
-    fun save(title: String) {
+    fun save(title: String,source:Project=drawing.project) {
         val d = drawing
-        val project = d.project.copy(name=title.ifBlank { "Рисунок" }.take(50))
+        val project = source.copy(name=title.trim().ifBlank { "Рисунок" }.take(50))
         work {
             withContext(Dispatchers.IO) { store.save(project) }
-            if (drawing === d) drawing=d.copy(project=project)
+            if (drawing === d && source === d.project) drawing=d.copy(project=project)
             refresh()
             alert("«${project.name}» в библиотеке")
         }
@@ -168,23 +172,18 @@ class CurtainModel(app: Application): AndroidViewModel(app) {
         withContext(Dispatchers.IO) { check(file.delete()) { "Не удалось удалить рисунок" } }
         refresh()
     }
-    fun importMedia(uri: Uri) {
-        val opts = options
+    fun importMedia(uri: Uri, title:String) {
+        val opts=options
+        val p=profile
         work {
             val project = withContext(Dispatchers.IO) {
                 val data = resolver.openInputStream(uri)?.bounded(16*1024*1024) ?: error("Файл недоступен")
-                val frames = loadMedia(data,opts)
-                Project(if (frames.size>1) "GIF" else "Изображение",frames,store.original(data))
+                val frames = loadMedia(data,opts,p.cols,p.lines)
+                val label=title.trim().ifBlank { if (frames.size>1) "GIF" else "Изображение" }
+                Project(label.take(50),frames,store.original(data)).also { store.save(it) }
             }
-            show(project)
-            alert("Импортировано кадров · ${project.frames.size}")
-        }
-    }
-    fun text(s: String,scroll: Boolean) {
-        val rgb = color
-        work {
-            val frames = withContext(Dispatchers.Default) { textFrames(s,rgb,scroll) }
-            show(Project(s.take(30),frames))
+            refresh()
+            alert("«${project.name}» добавлено в «Мои работы»")
         }
     }
     fun loadProfile(uri: Uri) = work {
@@ -196,6 +195,13 @@ class CurtainModel(app: Application): AndroidViewModel(app) {
         while (profiles.any { it.name==name }) name=p.name.take(54)+" "+n++
         select(p.copy(name=name))
         alert("Профиль загружен · $name")
+    }
+    fun exportPackage(uri:Uri,content:String) = work {
+        withContext(Dispatchers.IO) {
+            val out=resolver.openOutputStream(uri,"wt") ?: error("Запись недоступна")
+            out.bufferedWriter().use { it.write(content) }
+        }
+        alert("Пакет Home Assistant сохранён")
     }
     fun export(uri: Uri, onlyProfile: Boolean) = work {
         val snapshot = ble.state.value

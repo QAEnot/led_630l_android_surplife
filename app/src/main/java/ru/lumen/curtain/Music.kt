@@ -48,7 +48,7 @@ private suspend fun listen(block: (DoubleArray) -> Unit) = withContext(Dispatche
 
 // Microphone data never leaves AudioRecord as PCM. Only a short band history
 // lives in memory. BLE uploads always use the ordinary confirmation dialog.
-@Composable fun Microphone(vm: CurtainModel,visual: Visual,active: Boolean,
+@Composable fun Microphone(vm: CurtainModel,link:Link,visual: Visual,active: Boolean,
                             setActive: (Boolean) -> Unit,finish: (Project) -> Unit) {
     var tick by remember { mutableIntStateOf(0) }
     val history=remember { mutableStateListOf<DoubleArray>() }
@@ -77,8 +77,9 @@ private suspend fun listen(block: (DoubleArray) -> Unit) = withContext(Dispatche
         Info("Микрофон включён · $n / 32",Mint)
         if (n>0) {
             val levels = List(32) { i -> history.getOrNull(n-1-(tick-i+32)%32) ?: DoubleArray(16) }
-            val f=visual.render(tick,levels).resize(vm.profile.cols,vm.profile.lines,vm.calibration.fit)
-            Matrix(f.pixels,Modifier.fillMaxWidth(),glow=true,w=f.w)
+            val f=Project(visual.title,listOf(visual.render(tick,levels))).sprite().frames.first().resize(vm.profile.cols,vm.profile.lines,vm.calibration.fit)
+            Matrix(f.pixels,Modifier.widthIn(max=310.dp).fillMaxWidth(),glow=true,w=f.w)
+            if (link.c2) LiveControl(vm,link,bands(history.last()),music=true)
         }
         Line {
             Minor("Отмена",Modifier.weight(1f)) { setActive(false) }

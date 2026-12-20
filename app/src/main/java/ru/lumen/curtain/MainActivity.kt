@@ -14,7 +14,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -23,6 +23,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.*
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -33,10 +36,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 
-val Ink = Color(0xff0b1017)
-val Panel = Color(0xff161e29)
-val Elevated = Color(0xff222e3d)
-val Mint = Color(0xff72efc2)
+val Ink = Color(0xff0a0c14)
+val Panel = Color(0xff171b28)
+val Elevated = Color(0xff272d40)
+val Mint = Color(0xff6eefd2)
 val Muted = Color(0xffa7b6c8)
 val Apricot = Color(0xffffb488)
 val White = Color(0xfff2f6fc)
@@ -53,7 +56,7 @@ class MainActivity: ComponentActivity() {
             MaterialTheme(colorScheme=darkColorScheme(
                 background=Ink, surface=Panel, surfaceContainer=Panel, surfaceContainerHigh=Elevated,
                 onBackground=White, onSurface=White, primary=Mint, onPrimary=Color(0xff05281e),
-                secondaryContainer=Color(0xff204339), onSecondaryContainer=Mint,
+                secondaryContainer=Color(0xff163d39), onSecondaryContainer=Mint,
                 onSurfaceVariant=Muted,outline=Color(0xff526377),error=Apricot
             )) { App(vm) }
         }
@@ -62,10 +65,41 @@ class MainActivity: ComponentActivity() {
 
 @Composable
 private fun App(vm: CurtainModel) {
-    var page by rememberSaveable { mutableIntStateOf(0) }
+    var stack by rememberSaveable { mutableStateOf(listOf(0)) }
+    val page=stack.last()
+    var filter by rememberSaveable { mutableIntStateOf(0) }
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var visual by rememberSaveable { mutableStateOf<String?>(null) }
+    var scrollingText by rememberSaveable { mutableStateOf(false) }
+    val pages=rememberSaveableStateHolder()
+    fun go(target: Int) {
+        if (target==PICTURES || target==ANIMATIONS || target==MINE) {
+            filter=when(target) { PICTURES -> 1; ANIMATIONS -> 2; else -> 3 }
+            selected=null
+        }
+        if (target==TEXT_PAGE || target==MARQUEE) scrollingText=target==MARQUEE
+        val next=when(target) {
+            PICTURES,ANIMATIONS,MINE -> GALLERY_PAGE
+            MARQUEE -> TEXT_PAGE
+            else -> target
+        }
+        if (next!=page) stack=if (next in stack) stack.take(stack.indexOf(next)+1) else stack+next
+    }
+    fun back() {
+        when {
+            page==GALLERY_PAGE && selected!=null -> selected=null
+            page==MUSIC_PAGE && visual!=null -> visual=null
+            stack.size>1 -> stack=stack.dropLast(1)
+        }
+    }
     val link by vm.ble.state.collectAsStateWithLifecycle()
+    var deviceDetails by rememberSaveable { mutableStateOf(false) }
+    androidx.lifecycle.compose.LifecycleStartEffect(vm) {
+        vm.ble.visible(true)
+        onStopOrDispose { vm.ble.visible(false) }
+    }
+    if (deviceDetails) DeviceDetails(vm,link,{deviceDetails=false}) { go(it);deviceDetails=false }
     val snackbar = remember { SnackbarHostState() }
-    val pages = rememberSaveableStateHolder()
     var pending by remember { mutableStateOf(false) }
     LaunchedEffect(link.busy,link.progress) {
         if (link.progress!=null) pending=true
@@ -75,32 +109,48 @@ private fun App(vm: CurtainModel) {
         }
     }
     LaunchedEffect(Unit) { for (msg in vm.alerts) snackbar.showSnackbar(msg) }
-    BackHandler(page != 0) { page=0 }
-    val tabs = listOf("Штора" to Icons.Default.Home, "Холст" to Icons.Default.Edit,
-        "Проверка" to Icons.Default.Settings, "Журнал" to Icons.AutoMirrored.Filled.List,
-        "Галерея" to Icons.Default.Star)
+    BackHandler(page != 0) { back() }
+    LaunchedEffect(link.c2,page) { if (link.c2 && page==CONNECT) back() }
+    val tabs=listOf(0 to "Главная",GALLERY_PAGE to "Галерея",1 to "Холст",MUSIC_PAGE to "Музыка",MORE to "Ещё")
+    val section=when(page) { 2,3,ASSISTANTS -> MORE; TEXT_PAGE -> 1; CONNECT,REMOTE -> 0; else -> page }
+    val title=when(page) {
+        0 -> "Светоточки"
+        1 -> "Рисование"
+        2 -> "Проверка"
+        3 -> "Журнал"
+        TEXT_PAGE -> "Надпись"
+        MUSIC_PAGE -> "Эквалайзер"
+        MORE -> "Настройки"
+        CONNECT -> "Подключение"
+        REMOTE -> "Пульт"
+        ASSISTANTS -> "Умный дом"
+        else -> "Галерея"
+    }
     Scaffold(snackbarHost = { SnackbarHost(snackbar) }, bottomBar = {
         Column {
             if (vm.working) LinearProgressIndicator(Modifier.fillMaxWidth())
             link.progress?.let { LinearProgressIndicator({ it },Modifier.fillMaxWidth()) }
-            NavigationBar(containerColor=Panel, tonalElevation=0.dp,windowInsets=WindowInsets.navigationBars) {
-                listOf(0,GALLERY_PAGE,1,2,3).forEach { index ->
-                    val item = tabs[index]
-                    NavigationBarItem(selected=page==index,onClick={page=index},
-                        icon={ Icon(item.second,null) },
-                        label={ Text(item.first,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis) })
+            HorizontalDivider(color=Elevated)
+            NavigationBar(containerColor=Ink,tonalElevation=0.dp,windowInsets=WindowInsets.navigationBars) {
+                tabs.forEach { (id,label) ->
+                    NavigationBarItem(selected=section==id,onClick={
+                        if (id==GALLERY_PAGE) selected=null
+                        if (id==MUSIC_PAGE) visual=null
+                        stack=if (id==0) listOf(0) else listOf(0,id)
+                    },icon={ NavIcon(id) },
+                        label={ Text(label,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis) })
                 }
             }
         }
     }) { insets ->
         pages.SaveableStateProvider(page) {
             Box(Modifier.fillMaxSize().padding(insets),contentAlignment=Alignment.TopCenter) {
-            val scrolling = if (page==GALLERY_PAGE) Modifier else Modifier.verticalScroll(rememberScrollState())
-            Column(Modifier.widthIn(max=596.dp).fillMaxSize().imePadding().then(scrolling)
+            val gallery=page==GALLERY_PAGE || page==MUSIC_PAGE
+            val scroll = if (gallery) Modifier else Modifier.verticalScroll(rememberScrollState())
+            Column(Modifier.widthIn(max=596.dp).fillMaxSize().imePadding().then(scroll)
                 .padding(horizontal=18.dp),verticalArrangement=Arrangement.spacedBy(14.dp),
                 horizontalAlignment=Alignment.CenterHorizontally) {
-                Spacer(Modifier.height(2.dp))
-                Row(Modifier.fillMaxWidth().widthIn(max=560.dp),verticalAlignment=Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().padding(top=10.dp).heightIn(min=48.dp),verticalAlignment=Alignment.CenterVertically) {
                     if (page==0) {
                         Canvas(Modifier.size(25.dp)) {
                             repeat(9) { i -> drawCircle(listOf(Mint,Mint,Mint,Mint,Color(0xffb49aff),Color(0xffb49aff),
@@ -108,29 +158,37 @@ private fun App(vm: CurtainModel) {
                                 Offset((i%3+.5f)*size.width/3,(i/3+.5f)*size.height/3)) }
                         }
                         Spacer(Modifier.width(10.dp))
+                    } else if (tabs.none { it.first==page }) {
+                        IconButton(onClick=::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack,"Назад") }
                     }
-                    Text(if (page==0) "Светоточки" else tabs[page].first,Modifier.weight(1f),
-                        fontSize=24.sp,fontWeight=FontWeight.Bold,letterSpacing=(-.6).sp)
-                    val active = link.ready
-                    Row(Modifier.clip(CircleShape).background(Panel).clickable { page=0 }
-                        .padding(vertical=8.dp,horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
+                    val width=androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width
+                    val compact=width<with(androidx.compose.ui.platform.LocalDensity.current) { 360.dp.roundToPx() }
+                    Text(title,Modifier.weight(1f),fontSize=if(compact) 21.sp else 24.sp,
+                        fontWeight=FontWeight.Bold,letterSpacing=(-.6).sp)
+                    val active = link.c2
+                    if(page!=CONNECT) Row(Modifier.clip(CircleShape).background(if(active) Color(0xff13302e) else Panel).clickable {
+                        if (link.connected || link.remembered!=null) deviceDetails=true else go(CONNECT)
+                    }.padding(vertical=10.dp,horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
                         Box(Modifier.size(7.dp).background(if (active) Mint else if (link.busy) Apricot else Muted,CircleShape))
                         Spacer(Modifier.width(7.dp))
                         Text(when { active -> "На связи"; link.busy -> "Связь…"; link.scanning -> "Поиск"; else -> "Не в сети" },
                             fontSize=12.sp,color=if (active) Mint else Muted)
                     }
                 }
-                if (page != 0 && (link.connected || link.selected != null)) {
-                    Info(link.message,if (link.connected) Mint else Apricot)
-                }
+                if (link.progress!=null && page!=REMOTE) Info(link.message,Mint)
                 when (page) {
-                    0 -> DeviceScreen(vm,link) { page=it }
-                    1 -> Editor(vm,link) { page=it }
-                    2 -> Tests(vm,link) { page=it }
+                    0 -> Home(vm,link,::go) { name -> go(ANIMATIONS);selected=name }
+                    1 -> Editor(vm,link,::go)
+                    2 -> Tests(vm,link,::go)
                     3 -> Journal(vm,link)
-                    GALLERY_PAGE -> GalleryScreen(vm,link) { page=it }
+                    GALLERY_PAGE -> GalleryScreen(vm,link,::go,filter,{filter=it},selected,{selected=it})
+                    MUSIC_PAGE -> GalleryScreen(vm,link,::go,4,{},visual,{visual=it})
+                    MORE -> SettingsScreen(vm,link,::go) { deviceDetails=true }
+                    CONNECT,REMOTE -> DeviceScreen(vm,link,::go)
+                    TEXT_PAGE -> TypeScreen(vm,link,scrollingText,{scrollingText=it},::go)
+                    ASSISTANTS -> Assistants(vm,link)
                 }
-                if (page!=GALLERY_PAGE) Spacer(Modifier.height(6.dp))
+                if (!gallery) Spacer(Modifier.height(6.dp))
             }
             }
         }
@@ -190,8 +248,9 @@ private fun App(vm: CurtainModel) {
 }
 @Composable fun Palette(vm: CurtainModel) {
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-        colors.forEach { c ->
-            Box(Modifier.weight(1f).aspectRatio(1f).clip(CircleShape).clickable { vm.color=c; vm.tool=Tool.PEN }
+        val names=listOf("Красный","Оранжевый","Жёлтый","Зелёный","Мятный","Голубой","Синий","Фиолетовый","Розовый","Белый")
+        colors.forEachIndexed { index,c ->
+            Box(Modifier.weight(1f).aspectRatio(1f).clip(CircleShape).semantics { contentDescription=names[index];selected=vm.color==c }.clickable { vm.color=c; vm.tool=Tool.PEN }
                 .then(if (vm.color==c) Modifier.border(2.dp,White,CircleShape) else Modifier)
                 .padding(4.dp).background(rgb(c),CircleShape))
         }
